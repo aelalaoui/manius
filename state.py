@@ -4,10 +4,12 @@ from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
 
-class ForexAnalysisState(TypedDict):
+class ForexAnalysisState(TypedDict, total=False):
+    # ── Entrée / conversation ────────────────────────────────────────────────
     messages:           Annotated[List[BaseMessage], add_messages]
     pair:               str
 
+    # ── Données de marché (Analyste) ─────────────────────────────────────────
     data_1d:            str
     data_4h:            str
     data_1h:            str
@@ -16,6 +18,7 @@ class ForexAnalysisState(TypedDict):
     current_price:      float
     atr_1h:             float
 
+    # ── Signal de trading (Analyste) ─────────────────────────────────────────
     final_signal:       str
     entry_price:        float
     stop_loss:          float
@@ -26,3 +29,23 @@ class ForexAnalysisState(TypedDict):
     reasoning:          str
     risk_reward_1:      float
     risk_reward_2:      Optional[float]
+
+    # ── État du compte MT5 (Gestionnaire) ────────────────────────────────────
+    account_balance:      float
+    account_equity:       float
+    account_currency:     str
+    open_positions_count: int
+    monthly_pnl_pct:      float
+    current_drawdown_pct: float
+
+    # ── Sizing (Gestionnaire) ────────────────────────────────────────────────
+    position_size_lots: float
+    risk_amount:        float
+    risk_percent:       float
+    sizing_approved:    bool
+    sizing_reasoning:   str
+
+    # ── Exécution (Executeur) ────────────────────────────────────────────────
+    order_ticket:       Optional[int]
+    execution_status:   str           # PENDING | FILLED | REJECTED | SKIPPED | DRY_RUN
+    execution_message:  str

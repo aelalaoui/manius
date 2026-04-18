@@ -13,7 +13,14 @@ from tools import (
 from config import MODEL_ANALYSE, TEMPERATURE, MAX_TENTATIVES
 
 _outils = [fetch_forex_1d, fetch_forex_4h, fetch_forex_1h, fetch_forex_15m, calculate_signal_levels]
-_modele = ChatGroq(model=MODEL_ANALYSE, temperature=TEMPERATURE).bind_tools(_outils)
+_modele = None
+
+
+def _get_modele():
+    global _modele
+    if _modele is None:
+        _modele = ChatGroq(model=MODEL_ANALYSE, temperature=TEMPERATURE).bind_tools(_outils)
+    return _modele
 
 _PROMPT_SYSTEM = """
 Tu es un Analyste Technique Forex expert. Tu opères avec précision mathématique.
@@ -108,7 +115,7 @@ def noeud_analyste(etat: ForexAnalysisState) -> dict:
         *messages,
     ])
 
-    reponse = (prompt | _modele).invoke({"pair": pair})
+    reponse = (prompt | _get_modele()).invoke({"pair": pair})
 
     updates: dict = {"messages": [reponse]}
 
