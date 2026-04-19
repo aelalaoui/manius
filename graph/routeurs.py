@@ -15,12 +15,20 @@ def _dernier_aimsg_avec_tool_calls(messages):
 
 
 def doit_appeler_outils_analyste(etat) -> str:
-    """Après l'Analyste : router vers 'outils_analyste' ou 'gestionnaire'/'end'."""
+    """Après l'Analyste live : outils_analyste ou gestionnaire/end."""
     msg = _dernier_aimsg_avec_tool_calls(etat["messages"])
-    # Si le dernier AIMessage a des tool_calls qui NE sont PAS déjà résolus, on route vers outils
     if msg is not None and not _tool_calls_deja_resolus(msg, etat["messages"]):
         return "outils_analyste"
-    # Pas de tool call pending → l'Analyste a fini, on route selon le signal
+    if etat.get("final_signal") == "NO_SIGNAL":
+        return "end"
+    return "gestionnaire"
+
+
+def doit_appeler_outils_analyste_backtest(etat) -> str:
+    """Après l'Analyste backtest : outils_analyste_backtest ou gestionnaire/end."""
+    msg = _dernier_aimsg_avec_tool_calls(etat["messages"])
+    if msg is not None and not _tool_calls_deja_resolus(msg, etat["messages"]):
+        return "outils_analyste_backtest"
     if etat.get("final_signal") == "NO_SIGNAL":
         return "end"
     return "gestionnaire"

@@ -8,6 +8,7 @@ class ForexAnalysisState(TypedDict, total=False):
     # ── Entrée / conversation ────────────────────────────────────────────────
     messages:           Annotated[List[BaseMessage], add_messages]
     pair:               str
+    date_backtest:      Optional[str]    # ISO 8601 UTC si mode backtest, sinon None
 
     # ── Données de marché (Analyste) ─────────────────────────────────────────
     data_1d:            str

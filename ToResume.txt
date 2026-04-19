@@ -1,0 +1,82 @@
+Résumé du projet — Agent de Trading Forex                                                                                                                                                                                                                                     Répertoire : /c/Agents/trading/ — branche git feature/add-simulation (non pushée).                                                                                                                                                                                            Stack technique                                                                                                                      
+  - LangGraph + LangChain pour l'orchestration multi-agents
+  - Groq (llama-3.3-70b-versatile, temperature=0) comme LLM
+  - MetaTrader 5 (package officiel, Windows-only) pour le compte et l'exécution
+  - yfinance pour le live, MT5 copy_rates_from pour le backtest
+  - SQLite checkpointer pour les interrupts humains
+
+  Phase 1 — Analyste multi-timeframes (commit 3cb47a0 sur master)
+
+  Agent unique qui analyse forex sur 4 timeframes (1D, 4H, 1H, 15M) via yfinance, calcule des indicateurs (EMA, RSI, MACD, ATR, ADX,
+  Bollinger, StochRSI, VWAP, pivots) et produit un JSON {signal, confidence, entry_price, stop_loss, TP1, TP2, trailing_stop_pips, R:R,
+   reasoning}.
+
+  Bug connu : l'Analyste live hallucine parfois entry_price (ex 1.10 au lieu de 1.17675). À corriger en ajoutant la règle stricte qui
+  est dans l'Analyste backtest.
+
+  Phase 2 — Gestionnaire + Executeur MT5 (non commité)
+
+  Deux nouveaux nœuds :
+  - GestionnaireCompte (LLM) : lit balance/equity/P&L mensuel/drawdown via MT5, applique les règles config.py (risk 0.5-2% selon
+  confidence, max 3 positions, max DD 10%, réduction si objectif +5% atteint), appelle calculate_position_size qui utilise
+  order_calc_profit pour du sizing précis multi-devises.
+  - Executeur (déterministe, pas de LLM) : place_market_order MT5 avec SL/TP/magic/slippage. Statuts : FILLED / REJECTED / SKIPPED /
+  DRY_RUN.
+
+  Validation humaine : interrupt LangGraph avant Executeur + stub notifications.py prêt à accueillir un bot Telegram (la signature
+  notifier_proposition_ordre / attendre_reponse_humaine ne changera pas).
+
+  Compte MT5 demo configuré (EUR 100 000 chez MetaQuotes-Demo, login 106000587). Ordre réel testé : refusé par MT5 avec retcode=10027
+  AutoTrading disabled — il faut Ctrl+E dans le terminal MT5 pour activer.
+
+  Phase 3 — Mode backtest sur 1 date (non commité)
+
+  - tools/donnees_mt5.py : 4 outils miroirs de yfinance mais tirant l'historique MT5, avec injection de date via set_date_cible()
+  module-level et anti-lookahead strict (df[df.index <= date_cible]).
+  - agents/analyste_backtest.py : même logique que l'Analyste live mais outils MT5 et prompt strict "entry_price DOIT = current_price
+  retourné par les outils".
+  - Graph : build_graph(mode="live"|"backtest") switch l'entry node uniquement.
+  - CLI : --backtest --date "2026-03-15 10:00", DRY_RUN forcé, sauvegarde backtests/.
+
+  Testé OK : EURUSD 2026-03-15 10:00 → prix 1.1416 (vs 1.17675 live), RSI 23.61, signal BUY MEDIUM, sizing 5.08 lots @ 1% risque.
+  Weekend gap respecté (dernière bougie H1 du vendredi 23:00).
+
+  Utilitaire — Export CSV MT5 (scripts/export_mt5.py)
+
+  Dumpe n'importe quel symbole MT5 (forex, indices US500/USTEC/DE40/UK100, actions) en CSV. Modes --from/--to ou --count. Timeframes
+  M1→MN1. Sortie dans data/historique/.
+
+  Bugs fixés aujourd'hui
+
+  1. get_monthly_performance comptait les dépôts initiaux → monthly_pnl_pct=100% → refus systématique. Fix : filtrer DEAL_TYPE_BUY/SELL
+   uniquement.
+  2. Quand le routeur coupe vers END (NO_SIGNAL ou sizing refusé), execution_status restait null. Fix : _completer_execution() dans
+  main.py.
+
+  Documentation
+
+  - README.md créé avec prérequis, install, config .env, usage live/backtest/export, arborescence, money management, troubleshooting.
+  - Plan complet dans C:\Users\AdilO\.claude\plans\dans-le-dossier-c-agents-golden-curry.md.
+
+  État git
+
+  - master : commit 3cb47a0 (Phase 1 seule, pushé)
+  - feature/add-simulation : Phases 2 + 3 + fixes + README + export script — non committé, non pushé
+
+  Prochaine étape prévue (pas encore codée)
+
+  Backtest sur période (au lieu d'une date unique) avec :
+  - Boucle temporelle (--from --to --pas H4)
+  - Simulateur de trades (compte virtuel, résolution SL/TP sur bougies futures)
+  - Métriques (win-rate, P&L, drawdown max, profit factor)
+  - Graphique Plotly HTML interactif avec overlay des trades
+
+  3 questions design laissées en suspens : pas par défaut (H4 ?), max positions simultanées (1 ou 3 ?), périmètre simulateur
+  (réutiliser SL/TP de l'Analyste vs simuler trailing stop).
+
+  Pour reprendre
+
+  1. cd /c/Agents/trading
+  2. Décider si tu veux committer les Phases 2+3 sur feature/add-simulation avant de continuer
+  3. Répondre aux 3 questions design pour lancer la Phase 4 (backtest périodique)
+  4. Relire MEMORY.md (C:\Users\AdilO\.claude\memory\) où tout le contexte est persistant

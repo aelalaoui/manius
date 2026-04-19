@@ -100,9 +100,15 @@ def get_monthly_performance() -> str:
     debut   = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
     deals   = mt5.history_deals_get(debut, now)
     pnl_brut = 0.0
+    nb_trades = 0
     if deals:
         for d in deals:
+            # Ignorer les dépôts/retraits/crédits (BALANCE, CREDIT, CHARGE…)
+            # qui ne sont PAS des P&L de trading. Ne garder que BUY (0) et SELL (1).
+            if d.type not in (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL):
+                continue
             pnl_brut += float(d.profit) + float(d.swap) + float(d.commission)
+            nb_trades += 1
 
     balance = float(info.balance)
     equity  = float(info.equity)
@@ -119,12 +125,13 @@ def get_monthly_performance() -> str:
     drawdown_pct = ((pic - equity) / pic) * 100.0 if pic > 0 else 0.0
 
     return json.dumps({
-        "mois":               now.strftime("%Y-%m"),
-        "balance_debut":      round(balance_debut, 2),
-        "balance_actuel":     round(balance, 2),
-        "equity_actuel":      round(equity, 2),
-        "pnl_mensuel":        round(pnl_brut, 2),
-        "monthly_pnl_pct":    round(monthly_pnl_pct, 3),
+        "mois":                 now.strftime("%Y-%m"),
+        "nb_trades_mois":       nb_trades,
+        "balance_debut":        round(balance_debut, 2),
+        "balance_actuel":       round(balance, 2),
+        "equity_actuel":        round(equity, 2),
+        "pnl_mensuel":          round(pnl_brut, 2),
+        "monthly_pnl_pct":      round(monthly_pnl_pct, 3),
         "current_drawdown_pct": round(drawdown_pct, 3),
     }, ensure_ascii=False)
 

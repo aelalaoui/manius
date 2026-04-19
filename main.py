@@ -1,11 +1,17 @@
 """
 Agent de Trading Forex — Analyse + Gestion Risque + Exécution MT5
 
-Usage:
+Usage LIVE:
     python main.py --pair EURUSD=X                # validation humaine (défaut)
     python main.py --pair EURUSD=X --dry-run      # aucun ordre envoyé sur MT5
     python main.py --pair EURUSD=X --auto-execute # ordre envoyé sans confirmation (danger)
     python main.py --pairs EURUSD=X GBPUSD=X      # multi-paires
+
+Usage BACKTEST:
+    python main.py --backtest --date "2026-03-15 10:00" --pair EURUSD=X
+    # Utilise les données MT5 historiques jusqu'à la date. DRY_RUN forcé.
+
+Autres:
     python main.py --list-pairs
     python main.py --pair EURUSD=X --verbose      # exporte graph.png
 """
@@ -29,13 +35,32 @@ load_dotenv()
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from graph import build_graph
-from config import DEFAULT_PAIR, SIGNALS_DIR, PAIRES_SUPPORTEES, CHECKPOINT_DB
+from config import DEFAULT_PAIR, SIGNALS_DIR, BACKTESTS_DIR, PAIRES_SUPPORTEES, CHECKPOINT_DB
 from notifications import notifier_proposition_ordre, attendre_reponse_humaine
+from tools import set_date_cible
 
 
 # ═════════════════════════════════════════════════════════════════════════════
 #  Affichage
 # ═════════════════════════════════════════════════════════════════════════════
+
+def _completer_execution(etat: dict) -> dict:
+    """Si le graph s'est terminé avant l'Executeur (NO_SIGNAL ou sizing refusé),
+    execution_status reste à None. On le remplit explicitement pour l'affichage
+    et la sauvegarde."""
+    if etat.get("execution_status"):
+        return etat
+    if etat.get("final_signal") == "NO_SIGNAL":
+        etat["execution_status"]  = "SKIPPED"
+        etat["execution_message"] = "Pas de signal valide (Analyste)."
+    elif etat.get("sizing_approved") is False:
+        etat["execution_status"]  = "SKIPPED"
+        etat["execution_message"] = f"Sizing refusé : {etat.get('sizing_reasoning', '')}"
+    else:
+        etat["execution_status"]  = "UNKNOWN"
+        etat["execution_message"] = "Le graph s'est terminé sans atteindre l'Executeur."
+    return etat
+
 
 def print_resume_execution(etat: dict) -> None:
     signal = etat.get("final_signal", "?")
@@ -71,12 +96,23 @@ def print_resume_execution(etat: dict) -> None:
     print()
 
 
-def save_signal(etat: dict, pair: str) -> Path:
-    os.makedirs(SIGNALS_DIR, exist_ok=True)
+def save_signal(etat: dict, pair: str, mode: str = "live") -> Path:
+    """Sauvegarde le signal + sizing + exécution. Dossier différent selon le mode."""
+    base_dir = BACKTESTS_DIR if mode == "backtest" else SIGNALS_DIR
+    os.makedirs(base_dir, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     clean = pair.replace("=X", "")
-    path = Path(SIGNALS_DIR) / f"{clean}_{ts}.json"
+
+    if mode == "backtest" and etat.get("date_backtest"):
+        # ex: backtests/EURUSD_bt20260315T1000_run20260418T153000.json
+        bt = etat["date_backtest"].replace(":", "").replace("-", "").replace(" ", "T")[:15]
+        fname = f"{clean}_bt{bt}_run{ts}.json"
+    else:
+        fname = f"{clean}_{ts}.json"
+    path = Path(base_dir) / fname
+
     keys = [
+        "date_backtest",
         "final_signal", "confidence", "entry_price",
         "stop_loss", "take_profit_1", "take_profit_2",
         "trailing_stop_pips", "risk_reward_1", "risk_reward_2",
@@ -87,7 +123,7 @@ def save_signal(etat: dict, pair: str) -> Path:
         "sizing_reasoning",
         "order_ticket", "execution_status", "execution_message",
     ]
-    payload = {"pair": pair, "timestamp": datetime.now(timezone.utc).isoformat()}
+    payload = {"pair": pair, "mode": mode, "timestamp": datetime.now(timezone.utc).isoformat()}
     payload.update({k: etat.get(k) for k in keys})
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
     return path
@@ -97,26 +133,33 @@ def save_signal(etat: dict, pair: str) -> Path:
 #  Exécution du graph
 # ═════════════════════════════════════════════════════════════════════════════
 
-def run_sans_validation(pair: str, verbose: bool) -> dict:
-    """Sans checkpointer — le graph s'exécute d'un trait (utile pour --dry-run / --auto-execute)."""
-    app = build_graph(checkpointer=None)
+def run_sans_validation(pair: str, verbose: bool, mode: str = "live",
+                         date_backtest: str | None = None) -> dict:
+    """Sans checkpointer — le graph s'exécute d'un trait (dry-run / auto-execute / backtest)."""
+    app = build_graph(checkpointer=None, mode=mode)
     if verbose:
         _export_graph(app)
-    return app.invoke({"pair": pair, "messages": []})
+    return app.invoke({
+        "pair": pair,
+        "messages": [],
+        "date_backtest": date_backtest,
+    })
 
 
-def run_avec_validation(pair: str, verbose: bool) -> dict:
+def run_avec_validation(pair: str, verbose: bool, mode: str = "live",
+                         date_backtest: str | None = None) -> dict:
     """Avec checkpointer SQLite + interrupt avant Executeur."""
     thread_id = f"{pair}_{uuid.uuid4().hex[:8]}"
     config = {"configurable": {"thread_id": thread_id}}
 
     with SqliteSaver.from_conn_string(CHECKPOINT_DB) as checkpointer:
-        app = build_graph(checkpointer=checkpointer)
+        app = build_graph(checkpointer=checkpointer, mode=mode)
         if verbose:
             _export_graph(app)
 
         # 1. Exécution jusqu'à l'interrupt (avant Executeur)
-        for _ in app.stream({"pair": pair, "messages": []}, config):
+        initial_state = {"pair": pair, "messages": [], "date_backtest": date_backtest}
+        for _ in app.stream(initial_state, config):
             pass
 
         etat = app.get_state(config).values
@@ -166,11 +209,35 @@ def parse_args() -> argparse.Namespace:
     group.add_argument("--pairs",      nargs="+",            help="Plusieurs paires à traiter")
     group.add_argument("--list-pairs", action="store_true",  help="Lister les paires supportées")
 
+    parser.add_argument("--backtest", action="store_true",
+                        help="Mode backtest : utilise MT5 historique au lieu de yfinance. Requiert --date.")
+    parser.add_argument("--date", default=None,
+                        help="Date cible pour le backtest (format 'YYYY-MM-DD HH:MM' UTC).")
+
     parser.add_argument("--dry-run",       action="store_true", help="Aucun ordre MT5 envoyé (simulation).")
     parser.add_argument("--auto-execute",  action="store_true", help="Pas de validation humaine (DANGER).")
     parser.add_argument("--verbose",       action="store_true", help="Exporter graph.png")
     parser.add_argument("--no-save",       action="store_true", help="Ne pas sauvegarder le signal")
-    return parser.parse_args()
+
+    args = parser.parse_args()
+
+    # Validation croisée backtest/date
+    if args.backtest and not args.date:
+        parser.error("--backtest requiert --date 'YYYY-MM-DD HH:MM'")
+    if args.date and not args.backtest:
+        parser.error("--date ne peut être utilisé qu'avec --backtest")
+
+    return args
+
+
+def _parse_date_backtest(s: str) -> str:
+    """Convertit 'YYYY-MM-DD HH:MM' (UTC) en ISO 8601."""
+    try:
+        dt = datetime.strptime(s.strip(), "%Y-%m-%d %H:%M")
+        return dt.replace(tzinfo=timezone.utc).isoformat()
+    except ValueError:
+        # Autoriser aussi le format ISO complet
+        return datetime.fromisoformat(s).replace(tzinfo=timezone.utc).isoformat()
 
 
 def main() -> None:
@@ -182,24 +249,38 @@ def main() -> None:
             print(f"  {p}")
         return
 
-    # Propager --dry-run via env pour que l'Executeur le lise
-    if args.dry_run:
-        os.environ["DRY_RUN"] = "1"
+    # ── Config mode backtest ou live ─────────────────────────────────────────
+    mode = "backtest" if args.backtest else "live"
+    date_backtest_iso = None
+
+    if mode == "backtest":
+        date_backtest_iso = _parse_date_backtest(args.date)
+        set_date_cible(date_backtest_iso)
+        os.environ["DRY_RUN"] = "1"   # backtest = jamais d'ordre réel
+        print(f"Mode BACKTEST — date cible: {date_backtest_iso} (DRY_RUN forcé)")
+    else:
+        set_date_cible(None)
+        if args.dry_run:
+            os.environ["DRY_RUN"] = "1"
 
     pairs = args.pairs if args.pairs else [args.pair]
 
     for pair in pairs:
-        print(f"\n=== Analyse : {pair} ===")
+        print(f"\n=== {'Backtest' if mode == 'backtest' else 'Analyse'} : {pair} ===")
         try:
-            if args.dry_run or args.auto_execute:
-                etat = run_sans_validation(pair, verbose=args.verbose)
+            # Validation humaine désactivée en backtest (DRY_RUN → pas d'ordre → pas besoin)
+            if mode == "backtest" or args.dry_run or args.auto_execute:
+                etat = run_sans_validation(pair, verbose=args.verbose, mode=mode,
+                                           date_backtest=date_backtest_iso)
             else:
-                etat = run_avec_validation(pair, verbose=args.verbose)
+                etat = run_avec_validation(pair, verbose=args.verbose, mode=mode,
+                                           date_backtest=date_backtest_iso)
 
+            etat = _completer_execution(etat)
             print_resume_execution(etat)
 
             if not args.no_save:
-                path = save_signal(etat, pair)
+                path = save_signal(etat, pair, mode=mode)
                 print(f"Signal + exécution sauvegardés → {path}")
 
         except Exception as e:

@@ -5,6 +5,7 @@ MODEL_GESTION  = "llama-3.3-70b-versatile"
 TEMPERATURE    = 0
 DEFAULT_PAIR   = "EURUSD=X"
 SIGNALS_DIR    = "signals"
+BACKTESTS_DIR  = "backtests"
 GRAPH_PNG      = "graph.png"
 CHECKPOINT_DB  = "trading_agent.db"
 MAX_TENTATIVES = 6  # 4 fetch + 1 calculate + 1 marge
